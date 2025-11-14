@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover" />
+<title>Speed Rush — Endless Runner (2D)</title>
+<style>
+  :root{
+    --bg:#0b1220;
+    --road:#2b2b2b;
+    --lane:#393939;
+    --accent:#ffcc00;
+    --hud-bg: rgba(0,0,0,0.3);
+  }
+  html,body{height:100%;margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial;}
+  body{background:linear-gradient(#051028,var(--bg));display:flex;align-items:center;justify-content:center;color:#fff}
+  #gameWrap{width:100%;max-width:480px;margin:16px;display:flex;flex-direction:column;gap:8px;align-items:center}
+  canvas{width:100%;height:auto;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,0.6);background:linear-gradient(#101826,#07101a)}
+  .hud{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .panel{background:var(--hud-bg);padding:8px 12px;border-radius:10px;backdrop-filter: blur(6px);display:flex;gap:10px;align-items:center}
+  button.control{padding:10px 14px;border-radius:10px;border:0;background:#111;color:#fff;font-weight:600;touch-action:none}
+  .controls{width:100%;display:flex;justify-content:center;gap:12px}
+  .small{font-size:0.85rem;color:#ddd}
+  .center{display:flex;align-items:center;gap:8px}
+  .big{font-size:1.1rem;font-weight:700}
+  #overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+  .menu{pointer-events:auto;background:rgba(2,6,12,0.75);padding:18px;border-radius:12px;text-align:center}
+  .btn{background:var(--accent);color:#000;padding:8px 12px;border-radius:8px;border:0;font-weight:700;cursor:pointer}
+  .hint{font-size:0.9rem;color:#cfd8e3;margin-top:8px}
+  @media (hover:hover){ .panel{opacity:.95} }
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <div class="hud" style="width:100%">
+    <div class="panel">
+      <div class="big" id="score">Score: 0</div>
+      <div class="small" id="distance">Distanz: 0 m</div>
+    </div>
+    <div class="panel">
+      <div class="small">Münzen: <span id="coins">0</span></div>
+      <div class="small">Speed: <span id="speed">1.0x</span></div>
+    </div>
+  </div>
+
+  <div style="position:relative;width:100%">
+    <canvas id="game" width="720" height="1280"></canvas>
+
+    <div id="overlay">
+      <div class="menu" id="menu">
+        <h2>Speed Rush</h2>
+        <p class="hint">Tippe links/rechts oder wische, um die Spur zu wechseln.<br> Sammle Münzen und weiche Hindernissen aus!</p>
+        <div style="margin-top:12px">
+          <button id="startBtn" class="btn">Spiel Starten</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="controls" aria-hidden="false">
+    <button id="leftBtn" class="control">◀</button>
+    <button id="pauseBtn" class="control">Pause</button>
+    <button id="rightBtn" class="control">▶</button>
+  </div>
+</div>
+
+<script>
+/*
+  Speed Rush - 2D Endless Runner (Car)
+  Single-file HTML5 Canvas game
+  Steuerung: Tippen links/rechts oder Wischen (Swipe) / Buttons
+*/
+
+// Canvas setup
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// Virtual internal size (keeps behavior consistent independent of CSS scaling)
+const VW = 360;     // logical width
+const VH = 640;     // logical height
+canvas.width = VW;
+canvas.height = VH;
+
+// DOM elements
+const overlay = document.getElementById('overlay');
+const menu = document.getElementById('menu');
+const startBtn = document.getElementById('startBtn');
+const leftBtn = document.getElementById('leftBtn');
+const rightBtn = document.getElementById('rightBtn');
+const pauseBtn = document.getElementById('pauseBtn');
+const scoreEl = document.getElementById('score');
+const coinsEl = document.getElementById('coins');
+const distanceEl = document.getElementById('distance');
+const speedEl = document.getElementById('speed');
+
+// Game state
+let running = false;
+let paused = false;
+let lastTime = 0;
+let spawnTimer = 0;
+let speedMultiplier = 1.0;
+let distance = 0;
+let score = 0;
+let coins = 0;
+
+// Road & lane config
+const lanes = 3;
+const laneWidth = VW * 0.8 / lanes;
+const roadX = VW * 0.1;
+const roadW = laneWidth * lanes;
+const laneCenters = Array.from({length: lanes}, (_,i) => roadX + laneWidth*0.5 + i*laneWidth);
+
+// Player car
+const player = {
+  lane: 1,
+  x: laneCenters[1],
+  y: VH * 0.78,
+  w: laneWidth*0.6,
+  h: laneWidth*0.36,
+  targetX: laneCenters[1],
+  speedX: 0.0
+};
+
+// Entities: obstacles, coins, powerups
+let obstacles = [];
+let pickups = [];
+
+// Difficulty scaling
+let baseSpawnInterval = 1.0; // seconds
+let gameTime = 0;
+
+// Utility
+function rand(a,b){ return Math.random()*(b-a)+a; }
+function clamp(v,a,b){ return Math.max(a,Math.min(b,v)); }
+
+// Start / Reset
+function resetGame(){
+  obstacles = [];
+  pickups = [];
+  running = true;
+  paused = false;
+  lastTime = performance.now();
+  spawnTimer = 0;
+  speedMultiplier = 1.0;
+  distance = 0;
+  score = 0;
+  coins = 0;
+  player.lane = 1;
+  player.x = laneCenters[player.lane];
+  player.targetX = player.x;
+  player.speedX = 0;
+  gameTime = 0;
+  updateHUD();
+  overlay.style.display = 'none';
+  requestAnimationFrame(loop);
+}
+
+// HUD update
+function updateHUD(){
+  scoreEl.textContent = `Score: ${Math.floor(score)}`;
+  coinsEl.textContent = coins;
+  distanceEl.textContent = `Distanz: ${Math.floor(distance)} m`;
+  speedEl.textContent = `${speedMultiplier.toFixed(2)}x`;
+}
+
+// Game loop
+function loop(ts){
+  if(!running) return;
+  if(paused){
+    lastTime = ts;
+    requestAnimationFrame(loop);
+    return;
+  }
+  const dt = Math.min((ts - lastTime)/1000, 0.05);
+  lastTime = ts;
+  gameTime += dt;
+  // increase difficulty over time
+  speedMultiplier = 1.0 + gameTime*0.05; // slowly accelerate
+  // update distance & score
+  distance += 50 * speedMultiplier * dt; // meters
+  score += 10 * speedMultiplier * dt;
+
+  // spawn logic
+  spawnTimer -= dt * (0.9 + speedMultiplier*0.1);
+  const interval = Math.max(0.45, baseSpawnInterval - gameTime*0.02);
+  if(spawnTimer <= 0){
+    spawnTimer = interval;
+    spawnEntity();
+  }
+
+  // update entities
+  updatePlayer(dt);
+  updateObstacles(dt);
+  updatePickups(dt);
+
+  // collision
+  checkCollisions();
+
+  draw();
+
+  updateHUD();
+
+  requestAnimationFrame(loop);
+}
+
+// Spawn: obstacle or pickup
+function spawnEntity(){
+  const r = Math.random();
+  const lane = Math.floor(rand(0, lanes));
+  const x = laneCenters[lane];
+  const y = -40; // spawn above screen
+  if(r < 0.65){
+    // obstacle (other car, barrier, oil)
+    const kind = Math.random() < 0.12 ? 'oil' : (Math.random()<0.2?'barrier':'car');
+    obstacles.push({
+      kind,
+      lane,
+      x,
+      y,
+      w: player.w,
+      h: player.h,
+      speed: 120 + rand(0,120) // relative speed (how fast it approaches)
+    });
+  } else if(r < 0.88){
+    // coin
+    pickups.push({
+      type:'coin',
+      lane,
+      x, y,
+      r: 8,
+      speed: 90 + rand(0,60)
+    });
+  } else {
+    // power-up
+    pickups.push({
+      type: Math.random()<0.5?'shield':'turbo',
+      lane, x, y,
+      r: 10,
+      speed: 110 + rand(0,60)
+    });
+  }
+}
+
+// Player movement smoothing
+function updatePlayer(dt){
+  // smooth slide to targetX
+  const dx = player.targetX - player.x;
+  player.speedX = dx * 10; // proportional control
+  player.x += player.speedX * dt;
+}
+
+// Obstacles update & cull
+function updateObstacles(dt){
+  for(let o of obstacles){
+    o.y += (o.speed * speedMultiplier) * dt;
+    // widen/sway effect optional
+  }
+  // remove offscreen
+  obstacles = obstacles.filter(o => o.y < VH + 80);
+}
+
+// Pickups update
+function updatePickups(dt){
+  for(let p of pickups){
+    p.y += p.speed * speedMultiplier * dt;
+  }
+  pickups = pickups.filter(p => p.y < VH + 80);
+}
+
+// Collision detection
+function rectIntersect(ax,ay,aw,ah,bx,by,bw,bh){
+  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+let shieldUntil = 0;
+let turboUntil = 0;
+
+function checkCollisions(){
+  const now = gameTime;
+  // obstacles
+  for(let i = obstacles.length-1; i>=0; i--){
+    const o = obstacles[i];
+    const ow = o.w, oh = o.h;
+    const ox = o.x - ow/2;
+    const oy = o.y - oh/2;
+    const px = player.x - player.w/2;
+    const py = player.y - player.h/2;
+    if(rectIntersect(px,py,player.w,player.h, ox,oy,ow,oh)){
+      if(shieldUntil > now){
+        // shield absorbs
+        obstacles.splice(i,1);
+        score += 50;
+      } else if(o.kind === 'oil'){
+        // oil makes control slippery: random lane push
+        obstacles.splice(i,1);
+        score += 20;
+        player.targetX = laneCenters[clamp(player.lane + (Math.random()<0.5?-1:1), 0, lanes-1)];
+      } else {
+        // hit -> game over
+        running = false;
+        showMenu(true);
+        return;
+      }
+    }
+  }
+
+  // pickups
+  for(let i = pickups.length-1; i>=0; i--){
+    const p = pickups[i];
+    const pr = p.r;
+    const px = p.x - pr/2;
+    const py = p.y - pr/2;
+    const playerBox = {x: player.x - player.w/2, y: player.y - player.h/2, w: player.w, h: player.h};
+    if(rectIntersect(playerBox.x, playerBox.y, playerBox.w, playerBox.h, px,py, pr,pr)){
+      if(p.type === 'coin'){
+        coins += 1;
+        score += 25;
+      } else if(p.type === 'shield'){
+        shieldUntil = gameTime + 5.0; // lasts 5s
+        score += 100;
+      } else if(p.type === 'turbo'){
+        turboUntil = gameTime + 3.0; // 3s turbo
+        score += 100;
+      }
+      pickups.splice(i,1);
+    }
+  }
+}
+
+// Input handling: taps, buttons, swipe
+let touchStartX = null, touchStartY = null, touchStartTime = 0;
+
+function onPointerDown(e){
+  e.preventDefault();
+  const x = (e.touches ? e.touches[0].clientX : e.clientX);
+  const rect = canvas.getBoundingClientRect();
+  const localX = (x - rect.left) * (VW / rect.width);
+  touchStartX = localX;
+  touchStartTime = performance.now();
+}
+
+function onPointerUp(e){
+  if(touchStartX == null) return;
+  const x = (e.changedTouches ? e.changedTouches[0].clientX : e.clientX);
+  const rect = canvas.getBoundingClientRect();
+  const localX = (x - rect.left) * (VW / rect.width);
+  const dx = localX - touchStartX;
+  const dt = (performance.now() - touchStartTime)/1000;
+  // swipe threshold
+  if(Math.abs(dx) > 40 && dt < 0.5){
+    if(dx > 0) moveRight(); else moveLeft();
+  } else {
+    // tap: left/right half
+    if(localX < VW/2) moveLeft(); else moveRight();
+  }
+  touchStartX = null;
+}
+
+function moveLeft(){
+  player.lane = clamp(player.lane - 1, 0, lanes-1);
+  player.targetX = laneCenters[player.lane];
+}
+function moveRight(){
+  player.lane = clamp(player.lane + 1, 0, lanes-1);
+  player.targetX = laneCenters[player.lane];
+}
+
+// Buttons
+leftBtn.addEventListener('pointerdown', (e)=>{ e.preventDefault(); moveLeft(); });
+rightBtn.addEventListener('pointerdown', (e)=>{ e.preventDefault(); moveRight(); });
+pauseBtn.addEventListener('click', ()=>{
+  if(!running) return;
+  paused = !paused;
+  pauseBtn.textContent = paused ? 'Weiter' : 'Pause';
+});
+
+// Pointer events for canvas
+canvas.addEventListener('touchstart', onPointerDown, {passive:false});
+canvas.addEventListener('touchend', onPointerUp, {passive:false});
+canvas.addEventListener('mousedown', onPointerDown);
+canvas.addEventListener('mouseup', onPointerUp);
+
+// Start button
+startBtn.addEventListener('click', ()=> resetGame());
+
+// Show menu (start or game over)
+function showMenu(gameOver=false){
+  overlay.style.display = 'flex';
+  const title = menu.querySelector('h2');
+  const hint = menu.querySelector('.hint');
+  if(gameOver){
+    title.textContent = 'Game Over';
+    hint.innerHTML = `Score: ${Math.floor(score)} &nbsp; Distanz: ${Math.floor(distance)} m<br>Münzen: ${coins}`;
+    startBtn.textContent = 'Neu Starten';
+  } else {
+    title.textContent = 'Speed Rush';
+    hint.innerHTML = 'Tippe links/rechts oder wische, um die Spur zu wechseln.<br>Sammle Münzen und Power-ups!';
+    startBtn.textContent = 'Spiel Starten';
+  }
+}
+
+// Drawing
+function draw(){
+  // clear
+  ctx.clearRect(0,0,VW,VH);
+
+  // background stars / city silhouette - simple parallax
+  drawBackground();
+
+  // road
+  drawRoad();
+
+  // pickups
+  for(let p of pickups) drawPickup(p);
+
+  // obstacles
+  for(let o of obstacles) drawObstacle(o);
+
+  // player
+  drawPlayer();
+
+  // HUD overlays (shield/turbo)
+  drawStatusEffects();
+}
+
+function drawBackground(){
+  // gradient sky already via CSS; here add parallax rectangles as buildings
+  ctx.save();
+  // simple moving rectangles to simulate city
+  const t = gameTime;
+  for(let i=0;i<6;i++){
+    const bx = ((i*130 + (t*20*(i%2?1:-1)))% (VW + 120)) - 120;
+    const bw = 60 + (i%3)*30;
+    ctx.fillStyle = `rgba(6,8,12,${0.06 + (i%2)*0.04})`;
+    ctx.fillRect(bx, VH*0.45, bw, VH*0.45);
+  }
+  ctx.restore();
+}
+
+function drawRoad(){
+  // road background
+  ctx.fillStyle = '--';
+  ctx.fillStyle = '#1f262a';
+  ctx.fillRect(roadX, VH*0.28, roadW, VH*0.7);
+
+  // lanes
+  for(let i=0;i<lanes;i++){
+    const lx = roadX + i*laneWidth;
+    ctx.fillStyle = (i%1===0)? '#262a2d' : '#232628';
+    ctx.fillRect(lx, VH*0.28, laneWidth, VH*0.7);
+  }
+  // dashed center lines
+  ctx.strokeStyle = '#f2f2f2';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([24,18]);
+  ctx.lineDashOffset = -gameTime*220*speedMultiplier;
+  for(let i=1;i<lanes;i++){
+    const cx = roadX + i*laneWidth;
+    ctx.beginPath();
+    ctx.moveTo(cx, VH*0.28);
+    ctx.lineTo(cx, VH*0.98);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+}
+
+function drawObstacle(o){
+  ctx.save();
+  const w = o.w, h = o.h;
+  const x = o.x - w/2;
+  const y = o.y - h/2;
+  if(o.kind === 'car'){
+    ctx.fillStyle = '#c0392b';
+    roundRect(ctx, x, y, w, h, 6, true, false);
+    // windows
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.fillRect(x + w*0.18, y + h*0.12, w*0.64, h*0.36);
+  } else if(o.kind === 'barrier'){
+    ctx.fillStyle = '#8d6e63';
+    roundRect(ctx, x, y, w*0.9, h*0.6, 4, true, false);
+  } else if(o.kind === 'oil'){
+    ctx.fillStyle = '#111';
+    ctx.beginPath();
+    ctx.ellipse(o.x, o.y, w*0.6, h*0.3, 0, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawPickup(p){
+  ctx.save();
+  if(p.type === 'coin'){
+    ctx.beginPath();
+    ctx.fillStyle = '#ffcc00';
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI*2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    ctx.fillRect(p.x-1, p.y-6, 2, 12);
+  } else if(p.type === 'shield'){
+    ctx.beginPath();
+    ctx.fillStyle = '#00d1ff';
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI*2);
+    ctx.fill();
+    ctx.strokeStyle = '#e8faff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  } else if(p.type === 'turbo'){
+    ctx.beginPath();
+    ctx.fillStyle = '#ff6a00';
+    ctx.moveTo(p.x - p.r, p.y + p.r);
+    ctx.lineTo(p.x + p.r, p.y);
+    ctx.lineTo(p.x - p.r, p.y - p.r);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawPlayer(){
+  ctx.save();
+  const x = player.x - player.w/2;
+  const y = player.y - player.h/2;
+  // shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.beginPath();
+  ctx.ellipse(player.x, player.y + player.h*0.7, player.w*0.52, player.h*0.28, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // car body
+  ctx.fillStyle = '#2ecc71';
+  roundRect(ctx, x, y, player.w, player.h, 6, true, false);
+
+  // windows
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.fillRect(x + player.w*0.17, y + player.h*0.12, player.w*0.66, player.h*0.36);
+
+  // effects for turbo
+  if(turboUntil > gameTime){
+    const p = (turboUntil - gameTime);
+    // flickering trail
+    ctx.fillStyle = 'rgba(255,200,30,0.12)';
+    ctx.fillRect(x - 8, y + player.h*0.15, 6, player.h*0.7);
+    ctx.fillRect(x + player.w + 2, y + player.h*0.15, 6, player.h*0.7);
+  }
+
+  // shield visual
+  if(shieldUntil > gameTime){
+    ctx.strokeStyle = 'rgba(0,210,255,0.6)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(player.x, player.y, player.w*0.8, player.h*0.9, 0, 0, Math.PI*2);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawStatusEffects(){
+  // top-left textual indicators
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillRect(8,8,140,42);
+  ctx.fillStyle = '#fff';
+  ctx.font = '12px system-ui,Arial';
+  ctx.fillText(`Shield: ${shieldUntil > gameTime ? (shieldUntil-gameTime).toFixed(1)+'s' : '0.0s'}`, 14, 26);
+  ctx.fillText(`Turbo: ${turboUntil > gameTime ? (turboUntil-gameTime).toFixed(1)+'s' : '0.0s'}`, 14, 40);
+  ctx.restore();
+}
+
+// helper: rounded rect
+function roundRect(ctx, x, y, w, h, r, fill, stroke){
+  if(typeof r === 'undefined') r = 5;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  if(fill) ctx.fill();
+  if(stroke) ctx.stroke();
+}
+
+// show initial menu
+showMenu(false);
+
+// Resize handling: keep canvas logical size constant; CSS scales it via width:100%
+window.addEventListener('resize', ()=> {
+  // nothing to do: canvas CSS handles scaling
+});
+
+// Optional: keyboard for desktop testing
+window.addEventListener('keydown', (e)=>{
+  if(e.key === 'ArrowLeft') moveLeft();
+  if(e.key === 'ArrowRight') moveRight();
+  if(e.key === 'p') { paused=!paused; pauseBtn.textContent=paused?'Weiter':'Pause'; }
+});
+
+// Auto start on tap on mobile if desired: disabled to wait for user action
+</script>
+</body>
+</html>
